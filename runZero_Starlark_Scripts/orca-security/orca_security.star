@@ -146,8 +146,6 @@ TARGET_ASSET_TYPES = [
     'AwsRdsDbCluster',
 ]
 DEFAULT_ORDER_BY = ['-OrcaScore']
-## DEFAULT_BUSINESS_UNITS = [
-## ]
 DEFAULT_SELECT_FIELDS = [
     'Name',
     'group_unique_id',
@@ -581,18 +579,6 @@ def main(*args, **kwargs):
                 'operator': 'and',
                 'type': 'operation',
                 'values': [
-                    {
-                        'keys': ['BusinessUnits'],
-                        'models': ['BusinessUnit'],
-                        'type': 'object_set',
-                        'operator': 'has',
-                        'with': {
-                            'key': 'Name',
-                            'values': DEFAULT_BUSINESS_UNITS,
-                            'type': 'str',
-                            'operator': 'in',
-                        },
-                    },
                     {
                         'key': 'Type',
                         'values': TARGET_ASSET_TYPES,
