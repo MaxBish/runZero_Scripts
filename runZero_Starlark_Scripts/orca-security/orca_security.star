@@ -25,7 +25,8 @@ CONFIG = {
             "label": "Page size",
             "type": "int",
             "required": False,
-            "default": 100,
+            "description": "Records per Orca request. Smaller pages reduce the chance of a query timing out.",
+            "default": 25,
             "min": 1,
             "max": 1000,
         },
@@ -550,7 +551,7 @@ def main(*args, **kwargs):
 
     api_token = get_string(kwargs, 'api_token')
     base_url = get_string(kwargs, 'base_url').rstrip('/')
-    page_size = get_int(kwargs, 'page_size', default=100)
+    page_size = get_int(kwargs, 'page_size', default=25)
     page_limit = get_int(kwargs, 'max_pages', default=0)
     max_assets = get_int(kwargs, 'max_assets', default=0)
     max_query_tier = get_int(kwargs, 'max_query_tier', default=2)
