@@ -26,7 +26,7 @@ CONFIG = {
         },
         {
             "key": "helix_jwt_private_key",
-            "label": "runZero console TLS private key (PEM, unencrypted, used to sign the JWT)",
+            "label": "Helix JWT signing private key (PEM, unencrypted)",
             "type": "secret",
             "required": True,
         },
@@ -96,21 +96,21 @@ CONFIG = {
             "label": "CMDB query path",
             "type": "string",
             "required": False,
-            "default": "/api/cmdb/v1.0/instance/{datasetId}/{classPath}",
+            "default": "/api/cmdb/v1.0/instances/{datasetId}/{classPath}",
         },
         {
             "key": "cmdb_create_path",
             "label": "CMDB create path",
             "type": "string",
             "required": False,
-            "default": "/api/cmdb/v1.0/instance/{datasetId}/{classPath}",
+            "default": "/api/cmdb/v1.0/instances/{datasetId}/{classPath}",
         },
         {
             "key": "cmdb_update_path",
             "label": "CMDB update path",
             "type": "string",
             "required": False,
-            "default": "/api/cmdb/v1.0/instance/{datasetId}/{classPath}/{instanceId}",
+            "default": "/api/cmdb/v1.0/instances/{datasetId}/{classPath}/{instanceId}",
         },
         {
             "key": "ast_attributes_path",
@@ -254,7 +254,7 @@ CONFIG = {
 }
 
 load('json', json_encode='encode', json_decode='decode')
-load('http', http_get='get', http_post='post', 'url_encode', 'basic')
+load('http', http_get='get', http_post='post', http_patch='patch', 'url_encode', 'basic')
 load('jwt', jwt_encode='encode')
 load('time', time_now='now')
 load('crypto', 'random_hex')
@@ -265,7 +265,7 @@ RUNZERO_EXPORT_PATH = '/api/v1.0/export/org/assets.json'
 CLASS_FIELD_MAPPINGS = {
     'BMC_ComputerSystem': {
         'Name': ['fqdn', 'fqdnHostname', 'hostname', 'name'],
-        'Short Description': ['hostname', 'name'],
+        'ShortDescription': ['hostname', 'name'],
         'SerialNumber': ['serialNumber', 'serial', 'serial_number'],
         'Status': '__status__',
         'SystemEnvironment': '__system_environment__',
@@ -278,15 +278,17 @@ CLASS_FIELD_MAPPINGS = {
         'TotalPhysicalMemory': '__total_physical_memory__',
     },
     'BMC_IPEndpoint': {
-        'Name': '__ci_name__',
-        'Short Description': '__ci_description__',
+        'Name': '__ip_address__',
+        'NameFormat': '__ip_name_format__',
+        'ShortDescription': '__ci_description__',
+        'Address': '__ip_address__',
         'Category': '__ip_category__',
         'Type': '__ip_type__',
         'Item': '__ip_item__',
     },
     'BMC_OperatingSystem': {
         'Name': '__ci_name__',
-        'Short Description': '__ci_description__',
+        'ShortDescription': '__ci_description__',
         'Category': '__os_category__',
         'Type': '__os_type__',
         'Item': '__os_item__',
@@ -297,7 +299,7 @@ CLASS_FIELD_MAPPINGS = {
     },
     'BMC_LANEndpoint': {
         'Name': '__ci_name__',
-        'Short Description': '__ci_description__',
+        'ShortDescription': '__ci_description__',
         'Category': '__lan_category__',
         'Type': '__lan_type__',
         'Item': '__lan_item__',
@@ -305,7 +307,7 @@ CLASS_FIELD_MAPPINGS = {
     },
     'BMC_HardwareSystemComponent': {
         'Name': '__ci_name__',
-        'Short Description': '__ci_description__',
+        'ShortDescription': '__ci_description__',
         'SerialNumber': ['serialNumber', 'serial', 'serial_number'],
         'Category': '__hardware_category__',
         'Type': '__hardware_type__',
@@ -359,15 +361,6 @@ def _safe_json_decode(body):
     if payload_text == '':
         return None
     return json_decode(payload_text)
-
-def _response_header(response, name):
-    headers = response.headers if response else {}
-    if type(headers) != 'dict':
-        return ''
-    value = headers.get(name)
-    if type(value) == 'list' and len(value) > 0:
-        return _text(value[0]).strip()
-    return _text(value).strip()
 
 def _join_url(base_url, path):
     return base_url.rstrip('/') + '/' + path.lstrip('/')
@@ -546,6 +539,11 @@ def _resolve_mapping_token(asset, token, config):
         return _ci_name(asset)
     if token == '__ci_description__':
         return _ci_description(asset)
+    if token == '__ip_address__':
+        ips = _candidate_ips(asset)
+        return ips[0] if ips else ''
+    if token == '__ip_name_format__':
+        return 'IP'
     if token == '__system_environment__':
         return config.get('system_environment', 'Production')
     if token == '__last_scan_date__':
@@ -615,8 +613,7 @@ def _routed_classes(asset, class_names):
 
 def _map_asset_to_helix_payload(asset, class_name, dataset_id, config):
     payload = {
-        'className': class_name,
-        'datasetId': dataset_id,
+        'class_name_key': {'name': class_name, 'namespace': 'BMC.CORE'},
         'attributes': {},
     }
     attrs = payload['attributes']
@@ -634,10 +631,17 @@ def _map_asset_to_helix_payload(asset, class_name, dataset_id, config):
     macs = _candidate_macs(asset)
     if len(hostnames) > 0 and 'Name' not in attrs:
         attrs['Name'] = hostnames[0]
-    if len(serials) > 0 and 'SerialNumber' not in attrs:
+    if class_name in ['BMC_ComputerSystem', 'BMC_HardwareSystemComponent'] and len(serials) > 0 and 'SerialNumber' not in attrs:
         attrs['SerialNumber'] = serials[0]
     if class_name == 'BMC_LANEndpoint' and len(macs) > 0 and 'Address' not in attrs:
         attrs['Address'] = macs[0]
+    if class_name != 'BMC_ComputerSystem':
+        system_name = _resolve_field_spec(asset, CLASS_FIELD_MAPPINGS['BMC_ComputerSystem']['Name'], config)
+        if not system_name and hostnames:
+            system_name = hostnames[0]
+        if not system_name:
+            fail('No computer system name for class {}'.format(class_name))
+        attrs['SystemName'] = system_name
     return payload
 
 def _class_path(class_name):
@@ -655,6 +659,13 @@ def _helix_headers(token):
         'Content-Type': 'application/json',
     }
 
+def _request_options(http_options, headers):
+    options = dict(http_options)
+    combined_headers = dict(options.get('headers', {}))
+    combined_headers.update(headers)
+    options['headers'] = combined_headers
+    return options
+
 def _helix_endpoint(config, endpoint_key, class_name, dataset_id, instance_id=''):
     path = config.get(endpoint_key, '')
     path = path.replace('{className}', class_name)
@@ -663,53 +674,47 @@ def _helix_endpoint(config, endpoint_key, class_name, dataset_id, instance_id=''
     path = path.replace('{instanceId}', instance_id)
     return _join_url(config.get('helix_api_base', ''), path)
 
-def _collect_instances_from_response(payload):
-    if type(payload) != 'dict':
-        return []
-    for key in ['instances', 'data', 'results', 'items']:
-        value = payload.get(key)
-        if type(value) == 'list':
-            return value
-    if type(payload.get('instance')) == 'dict':
-        return [payload.get('instance')]
-    return []
-
-def _query_by_hostname(config, token, class_name, dataset_id, hostname, http_options):
-    if hostname == '':
-        return []
+def _query_instances(config, token, class_name, dataset_id, field, value, system_name, http_options):
+    if not value:
+        fail('Helix lookup requires a non-empty {}'.format(field))
+    allowed = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-'
+    for candidate in [value, system_name]:
+        for i in range(len(candidate)):
+            if candidate[i] not in allowed:
+                fail('Helix lookup contains an unsupported character')
+    qualification = "'{}' = \"{}\"".format(field, value)
+    attributes = field + ',InstanceId'
+    if system_name:
+        qualification += " AND 'SystemName' = \"{}\"".format(system_name)
+        attributes += ',SystemName'
     response = http_get(
         url=_helix_endpoint(config, 'cmdb_query_path', class_name, dataset_id),
-        headers=_helix_headers(token),
-        params={'hostname': hostname},
-        **http_options
+        params={
+            'qualification': qualification,
+            'attributes': attributes,
+            'limit': '2',
+        },
+        **_request_options(http_options, _helix_headers(token))
     )
-    if not response:
-        return []
-    if response.status_code != 200:
-        _log('Helix hostname lookup failed status={} host={}'.format(response.status_code, hostname))
-        return []
-    return _collect_instances_from_response(_safe_json_decode(response.body))
-
-def _query_by_serial(config, token, class_name, dataset_id, serial, http_options):
-    if serial == '':
-        return []
-    response = http_get(
-        url=_helix_endpoint(config, 'cmdb_query_path', class_name, dataset_id),
-        headers=_helix_headers(token),
-        params={'serialNumber': serial},
-        **http_options
-    )
-    if not response:
-        return []
-    if response.status_code != 200:
-        _log('Helix serial lookup failed status={} serial={}'.format(response.status_code, serial))
-        return []
-    return _collect_instances_from_response(_safe_json_decode(response.body))
+    if not response or response.status_code != 200:
+        fail('Helix {} lookup failed for class {}: {}'.format(field, class_name, response.status_code if response else 'no response'))
+    payload = _safe_json_decode(response.body)
+    if type(payload) != 'dict' or type(payload.get('instances')) != 'list':
+        fail('Helix {} lookup returned an invalid response for class {}'.format(field, class_name))
+    matches = payload['instances']
+    for instance in matches:
+        if type(instance) != 'dict' or type(instance.get('attributes')) != 'dict':
+            fail('Helix {} lookup returned an invalid instance'.format(field))
+        if _lower(instance['attributes'].get(field)) != _lower(value):
+            fail('Helix {} lookup returned an instance that does not match'.format(field))
+        if system_name and _lower(instance['attributes'].get('SystemName')) != _lower(system_name):
+            fail('Helix lookup returned an instance with a different system name')
+    return matches
 
 def _instance_id(instance):
     if type(instance) != 'dict':
         return ''
-    for key in ['instanceId', 'id', 'recId']:
+    for key in ['instance_id', 'instanceId', 'id', 'recId']:
         value = _text(instance.get(key)).strip()
         if value != '':
             return value
@@ -745,34 +750,26 @@ def _request_helix_access_token(config, client_id, client_secret, http_options):
 
     assertion = _build_jwt_assertion(config, client_id, token_url)
     if assertion == '':
-        _log('Failed to build signed JWT assertion')
-        return ''
+        fail('Failed to build signed JWT assertion')
 
     _log('Requesting Helix OAuth token via JWT bearer grant at {}'.format(token_url))
     response = http_post(
         url=token_url,
-        headers={
-            'Accept': 'application/json',
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'Authorization': basic(client_id, client_secret),
-        },
         body=bytes(url_encode({
             'grant_type': 'urn:ietf:params:oauth:grant-type:jwt-bearer',
             'audience': config.get('helix_token_audience', ''),
             'assertion': assertion,
         })),
-        **http_options
+        **_request_options(http_options, {
+            'Accept': 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Authorization': basic(client_id, client_secret),
+        })
     )
     if not response:
-        _log('Helix token request returned no response')
-        return ''
+        fail('Helix token request returned no response')
     if response.status_code < 200 or response.status_code >= 300:
-        _log('Helix token request failed status={} location={} body={}'.format(
-            response.status_code,
-            _response_header(response, 'Location'),
-            _trim(response.body, config.get('max_log_body', 800)),
-        ))
-        return ''
+        fail('Helix token request failed status={}'.format(response.status_code))
 
     payload = _safe_json_decode(response.body)
     token = ''
@@ -781,48 +778,38 @@ def _request_helix_access_token(config, client_id, client_secret, http_options):
             token = _text(payload.get(key)).strip()
             if token != '':
                 break
-    elif type(payload) == 'string':
-        token = payload.strip()
     if token == '':
-        token = _text(response.body).strip()
-    if token == '':
-        _log('Helix token response missing access token')
+        fail('Helix token response missing access token')
     return token
 
 def _get_runzero_assets(config, access_token, http_options):
     response = http_get(
         url=_join_url(config.get('runzero_console_url', ''), RUNZERO_EXPORT_PATH),
-        headers={
+        params={'search': config.get('runzero_search', '')} if _text(config.get('runzero_search')).strip() != '' else {},
+        **_request_options(http_options, {
             'Authorization': 'Bearer {}'.format(access_token),
             'Accept': 'application/json',
-        },
-        params={'search': config.get('runzero_search', '')} if _text(config.get('runzero_search')).strip() != '' else {},
-        **http_options
+        })
     )
     if not response:
-        _log('runZero export request returned no response')
-        return []
+        fail('runZero export request returned no response')
     if response.status_code != 200:
-        _log('runZero export failed status={} body={}'.format(response.status_code, _trim(response.body, config.get('max_log_body', 800))))
-        return []
+        fail('runZero export failed status={}'.format(response.status_code))
 
     payload = _safe_json_decode(response.body)
     if type(payload) != 'list':
-        _log('runZero export payload was not a list; got type={}'.format(type(payload)))
-        return []
+        fail('runZero export payload was not a list; got type={}'.format(type(payload)))
 
     _log('Fetched {} assets from runZero export'.format(len(payload)))
     return payload
 
 def _update_instance(config, token, class_name, dataset_id, instance_id, payload, http_options):
     headers = _helix_headers(token)
-    headers['X-HTTP-Method-Override'] = 'PATCH'
     headers['X-Requested-By'] = 'XMLHttpRequest'
-    response = http_post(
+    response = http_patch(
         url=_helix_endpoint(config, 'cmdb_update_path', class_name, dataset_id, instance_id),
-        headers=headers,
         body=bytes(json_encode(payload)),
-        **http_options
+        **_request_options(http_options, headers)
     )
     if not response:
         return False
@@ -836,9 +823,8 @@ def _create_instance(config, token, class_name, dataset_id, payload, http_option
     headers['X-Requested-By'] = 'XMLHttpRequest'
     response = http_post(
         url=_helix_endpoint(config, 'cmdb_create_path', class_name, dataset_id),
-        headers=headers,
-        body=bytes(json_encode(payload)),
-        **http_options
+        body=bytes(json_encode({'instances': [payload]})),
+        **_request_options(http_options, headers)
     )
     if not response:
         return False
@@ -850,7 +836,6 @@ def _create_instance(config, token, class_name, dataset_id, payload, http_option
 def _post_ast_attributes(config, token, dataset_id, class_name, instance_id, source_asset_id, http_options):
     response = http_post(
         url=_join_url(config.get('helix_api_base', ''), config.get('ast_attributes_path', '/api/arsys/v1/entry/AST:Attributes')),
-        headers=_helix_headers(token),
         body=bytes(json_encode({
             'values': {
                 'DatasetId': dataset_id,
@@ -859,7 +844,7 @@ def _post_ast_attributes(config, token, dataset_id, class_name, instance_id, sou
                 'SourceAssetId': source_asset_id,
             },
         })),
-        **http_options
+        **_request_options(http_options, _helix_headers(token))
     )
     if not response:
         _log('AST attributes post returned no response for instance={}'.format(instance_id))
@@ -871,15 +856,18 @@ def _post_ast_attributes(config, token, dataset_id, class_name, instance_id, sou
 
 def _upsert_asset(config, token, class_name, dataset_id, asset, helix_http_options):
     payload = _map_asset_to_helix_payload(asset, class_name, dataset_id, config)
-    names = _candidate_hostnames(asset)
+    name = payload['attributes'].get('Name', '')
+    system_name = payload['attributes'].get('SystemName', '')
     serials = _candidate_serials(asset)
 
     hostname_matches = []
     serial_matches = []
-    if len(names) > 0:
-        hostname_matches = _query_by_hostname(config, token, class_name, dataset_id, names[0], helix_http_options)
-    if len(hostname_matches) == 0 and len(serials) > 0:
-        serial_matches = _query_by_serial(config, token, class_name, dataset_id, serials[0], helix_http_options)
+    if name:
+        hostname_matches = _query_instances(config, token, class_name, dataset_id, 'Name', name, system_name, helix_http_options)
+    if len(hostname_matches) == 0 and len(serials) > 0 and class_name in ['BMC_ComputerSystem', 'BMC_HardwareSystemComponent']:
+        serial_matches = _query_instances(config, token, class_name, dataset_id, 'SerialNumber', serials[0], system_name, helix_http_options)
+    if not name and (len(serials) == 0 or class_name not in ['BMC_ComputerSystem', 'BMC_HardwareSystemComponent']):
+        fail('No supported identity for class {}'.format(class_name))
 
     matches = hostname_matches
     lookup_source = 'hostname'
@@ -901,7 +889,8 @@ def _upsert_asset(config, token, class_name, dataset_id, asset, helix_http_optio
             return 'failed'
 
         if config.get('post_ast_attributes'):
-            _post_ast_attributes(config, token, dataset_id, class_name, instance_id, _first_non_empty(asset, ['id', 'asset_id', 'uuid']), helix_http_options)
+            if not _post_ast_attributes(config, token, dataset_id, class_name, instance_id, _first_non_empty(asset, ['id', 'asset_id', 'uuid']), helix_http_options):
+                return 'failed'
         return 'updated'
 
     if not _create_instance(config, token, class_name, dataset_id, payload, helix_http_options):
@@ -909,16 +898,18 @@ def _upsert_asset(config, token, class_name, dataset_id, asset, helix_http_optio
 
     if config.get('post_ast_attributes'):
         instance_id = ''
-        if len(names) > 0:
-            created_matches = _query_by_hostname(config, token, class_name, dataset_id, names[0], helix_http_options)
+        if name:
+            created_matches = _query_instances(config, token, class_name, dataset_id, 'Name', name, system_name, helix_http_options)
             if len(created_matches) == 1:
                 instance_id = _instance_id(created_matches[0])
-        if instance_id == '' and len(serials) > 0:
-            created_matches = _query_by_serial(config, token, class_name, dataset_id, serials[0], helix_http_options)
+        if instance_id == '' and len(serials) > 0 and class_name in ['BMC_ComputerSystem', 'BMC_HardwareSystemComponent']:
+            created_matches = _query_instances(config, token, class_name, dataset_id, 'SerialNumber', serials[0], system_name, helix_http_options)
             if len(created_matches) == 1:
                 instance_id = _instance_id(created_matches[0])
-        if instance_id != '':
-            _post_ast_attributes(config, token, dataset_id, class_name, instance_id, _first_non_empty(asset, ['id', 'asset_id', 'uuid']), helix_http_options)
+        if instance_id == '':
+            fail('Failed to resolve created instance ID for class {}'.format(class_name))
+        if not _post_ast_attributes(config, token, dataset_id, class_name, instance_id, _first_non_empty(asset, ['id', 'asset_id', 'uuid']), helix_http_options):
+            return 'failed'
 
     return 'created'
 
@@ -972,8 +963,14 @@ def main(*args, **kwargs):
     )
 
     config = build_config(kwargs)
+    for key in ['runzero_console_url', 'helix_api_base', 'helix_auth_base']:
+        url = config.get(key, '')
+        if url and not url.lower().startswith('https://'):
+            fail('{} must use HTTPS'.format(key))
     rz_http_options = get_http_options(kwargs, 'rz_http_', 'rz_tls_')
     helix_http_options = get_http_options(kwargs, 'helix_http_', 'helix_tls_')
+    rz_http_options['timeout'] = config['runzero_timeout']
+    helix_http_options['timeout'] = config['helix_timeout']
 
     _log('Starting Helix outbound sync classes={} dataset={}'.format(len(config.get('class_names', [])), config.get('helix_dataset_id', '')))
 
@@ -988,10 +985,6 @@ def main(*args, **kwargs):
         get_string(kwargs, 'helix_client_secret'),
         helix_http_options,
     )
-    if token == '':
-        _log('Cannot continue without Helix access token')
-        return None
-
     counters = {
         'processed_assets': 0,
         'processed_records': 0,
@@ -1022,4 +1015,6 @@ def main(*args, **kwargs):
         counters['updated'],
         counters['failed'],
     ))
+    if counters['failed'] > 0:
+        fail('Helix outbound sync failed for {} records'.format(counters['failed']))
     return None

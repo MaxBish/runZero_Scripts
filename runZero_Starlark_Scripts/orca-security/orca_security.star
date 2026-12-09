@@ -1,424 +1,666 @@
+CONFIG = {
+    "id": "runzero-orca-security",
+    "name": "Orca Security",
+    "type": "inbound",
+    "description": "Imports inventory assets from the Orca Security Serving Layer API.",
+    "version": "26101402",
+    "minVersion": "5.1.260818.0",
+    "maxPages": 1000000,
+    "params": [
+        {
+            "key": "api_token",
+            "label": "Orca API token",
+            "type": "secret",
+            "required": True,
+        },
+        {
+            "key": "base_url",
+            "label": "Orca API base URL",
+            "type": "url",
+            "required": True,
+            "default": "https://api.orcasecurity.io/api",
+        },
+        {
+            "key": "page_size",
+            "label": "Page size",
+            "type": "int",
+            "required": False,
+            "description": "Records per Orca request. Smaller pages reduce the chance of a query timing out.",
+            "default": 25,
+            "min": 1,
+            "max": 1000,
+        },
+        {
+            "key": "max_pages",
+            "label": "Maximum pages",
+            "type": "int",
+            "required": False,
+            "default": 0,
+            "min": 0,
+            "max": 1000000,
+        },
+        {
+            "key": "max_assets",
+            "label": "Maximum assets",
+            "type": "int",
+            "required": False,
+            "default": 0,
+            "min": 0,
+            "max": 1000000,
+        },
+        {
+            "key": "max_query_tier",
+            "label": "Maximum query tier",
+            "type": "int",
+            "required": False,
+            "default": 2,
+            "min": 0,
+            "max": 10,
+        },
+        {
+            "key": "enable_full_graph_fetch",
+            "label": "Enable full graph fetch",
+            "type": "bool",
+            "required": False,
+            "default": True,
+        },
+        {
+            "key": "debug_raw_api_output",
+            "label": "Debug raw API output",
+            "type": "bool",
+            "required": False,
+            "default": False,
+        },
+        {
+            "key": "debug_raw_api_pages",
+            "label": "Raw API debug pages",
+            "type": "int",
+            "required": False,
+            "default": 1,
+            "min": 0,
+            "max": 100,
+        },
+        {
+            "key": "debug_raw_api_max_chars",
+            "label": "Raw API debug max chars",
+            "type": "int",
+            "required": False,
+            "default": 4000,
+            "min": 0,
+            "max": 20000,
+        },
+        {
+            "key": "debug_unmapped_complex_fields",
+            "label": "Debug unmapped complex fields",
+            "type": "bool",
+            "required": False,
+            "default": False,
+        },
+        {
+            "key": "debug_unmapped_complex_pages",
+            "label": "Unmapped complex debug pages",
+            "type": "int",
+            "required": False,
+            "default": 1,
+            "min": 0,
+            "max": 100,
+        },
+        {
+            "key": "debug_unmapped_complex_per_type",
+            "label": "Unmapped complex samples per type",
+            "type": "int",
+            "required": False,
+            "default": 2,
+            "min": 0,
+            "max": 100,
+        },
+        {
+            "key": "debug_unmapped_complex_max_chars",
+            "label": "Unmapped complex debug max chars",
+            "type": "int",
+            "required": False,
+            "default": 2000,
+            "min": 0,
+            "max": 20000,
+        },
+    ],
+    "includes": {
+        "tls_": OPTIONS_TLS,
+        "http_": OPTIONS_HTTP,
+    },
+}
 
-"""
-Module for importing assets from Orca Security via the Serving Layer API.
-
-This integration supports querying a configurable set of asset models from Orca's Serving Layer API.
-If no asset_models parameter is provided, it defaults to the following recommended list (per customer insight):
-    AwsEc2Instance, AwsRdsInstance, AwsEksCluster, AwsS3Bucket, AwsLambdaFunction,
-    AwsWorkspacesWorkspace, AwsApiGateway, AwsAlbLoadBalancer, AwsNlbLoadBalancer, AwsElbLoadBalancer
-If asset_models is empty or None, the script will auto-discover asset models from the schema.
-
-Reference: https://docs.orcasecurity.io/docs/translating-asset-queries-to-the-serving-layer-api
-"""
-
-load('runzero.types', 'ImportAsset', 'NetworkInterface')
+load('runzero.types', 'ImportAsset')
 load('json', json_encode='encode', json_decode='decode')
-load('http', http_post='post', http_get='get')
-load('net', 'ip_address')
-load('flatten_json', 'flatten')
+load('http', http_post='post')
+load('kwargs', 'get_bool', 'get_http_options', 'get_int', 'get_string', 'require')
+load('net', 'network_interface')
 
-BASE_URL = "https://api.orcasecurity.io/api"
-QUERY_ENDPOINT = "/serving-layer/query"
-SCHEMA_ENDPOINT = "/serving-layer/schema"
-PAGE_SIZE = 100
-MAX_PAGES = 1000
-MAX_QUERY_TIER = 2
+QUERY_ENDPOINT = '/serving-layer/query'
+DEFAULT_MODELS = ['Inventory']
+TARGET_ASSET_TYPES = [
+    'AwsEc2Instance',
+    'AwsS3Bucket',
+    'AwsWorkSpace',
+    'AwsApiGatewayEndpoint',
+    'AwsEksCluster',
+    'AwsRdsDbCluster',
+]
+DEFAULT_ORDER_BY = ['-OrcaScore']
+DEFAULT_SELECT_FIELDS = [
+    'Name',
+    'group_unique_id',
+    'DetectedCrownJewelReason',
+    'UserDefinedCrownJewelReason',
+    'CiSource',
+    'CloudAccount.Name',
+    'CloudAccount.CloudProvider',
+    'CloudAccount.AutoRemediationEnabled',
+    'CloudAccount.CloudAccountType',
+    'CloudAccount.CloudProviderId',
+    'CloudAccount.HierarchyPath',
+    'CloudAccount.OrcaTags',
+    'CloudAccount.Tags',
+    'CloudAccount.VendorId',
+    'OrcaScore',
+    'RiskLevel',
+    'UiUniqueField',
+    'IsAutopilot',
+    'Exposure',
+    'SensitiveData.Name',
+    'SensitiveData.SensitiveData',
+    'BusinessUnits.Name',
+    'Type',
+    'Tags',
+    'NewCategory',
+    'NewSubCategory',
+    'AssetUniqueId',
+    'ConsoleUrlLink',
+    'AccessEndpoints',
+    'BlastRadius',
+    'CreationTime',
+    'DetectedCrownJewelScore',
+    'FirstSeen',
+    'GroupUniqueId',
+    'ImageDigest',
+    'ImageId',
+    'ImageName',
+    'ImageVersion',
+    'IsCrownJewel',
+    'IsInternetFacing',
+    'LastSeen',
+    'ModelTags',
+    'Observations',
+    'OrcaTags',
+    'Region',
+    'RelatedCompliances',
+    'State',
+    'Status',
+    'UpdatedTime',
+    'Zones',
+    'Compute.Name',
+    'Compute.group_unique_id',
+    'Compute.DetectedCrownJewelReason',
+    'Compute.UserDefinedCrownJewelReason',
+    'Container.Name',
+    'Container.group_unique_id',
+    'Container.DetectedCrownJewelReason',
+    'Container.UserDefinedCrownJewelReason',
+    'Content.Name',
+    'Content.group_unique_id',
+    'Content.DetectedCrownJewelReason',
+    'Content.UserDefinedCrownJewelReason',
+    'CustomTags.Tags',
+    'Vm.Name',
+    'Vm.group_unique_id',
+    'Vm.DetectedCrownJewelReason',
+    'Vm.UserDefinedCrownJewelReason',
+]
 
 def append_unique(values, value):
-    """Append a non-empty value to a list if it is not already present."""
-    # DEBUG
-    print("append_unique called with value:", value)
-    if value == None:
-        return
-    if type(value) == "string" and value == "":
+    if value == None or value == '':
         return
     if value not in values:
         values.append(value)
 
-def get_candidate_nodes(item):
-    """Return the item and any nested dict nodes that may contain asset fields."""
-    print("get_candidate_nodes called with item:", item)
-    nodes = []
-    if type(item) != "dict":
-        return nodes
-
-    nodes.append(item)
-    for key in ['data', 'properties', 'entity', 'metadata', 'asset']:
-        value = item.get(key)
-        if type(value) == "dict":
-            nodes.append(value)
-    print("get_candidate_nodes returning nodes:", nodes)
-    return nodes
-
-def get_first_value(nodes, keys):
-    """Return the first non-empty value found across a set of nodes and keys."""
-    print("get_first_value called with nodes:", nodes, "keys:", keys)
-    for node in nodes:
-        for key in keys:
-            value = node.get(key)
-            print("Checking node key:", key, "value:", value)
-            if value != None and value != "":
-                print("get_first_value returning:", value)
-                return value
-    print("get_first_value returning None")
-    return None
-
-def append_node_list_values(values, nodes, keys):
-    """Collect list or scalar values from matching keys into a deduplicated list."""
-    print("append_node_list_values called with nodes:", nodes, "keys:", keys)
-    for node in nodes:
-        for key in keys:
-            raw = node.get(key)
-            print("Checking node key:", key, "raw:", raw)
-            if type(raw) == "list":
-                for value in raw:
-                    append_unique(values, value)
-            elif raw != None and raw != "":
-                append_unique(values, raw)
-
-def build_network_interfaces(item):
-    """Extract network interface data from a Serving Layer asset record."""
-    print("build_network_interfaces called with item:", item)
-    nodes = get_candidate_nodes(item)
-    all_ips = []
-    ip4s = []
-    ip6s = []
-    macs = []
-
-    append_node_list_values(all_ips, nodes, ['PublicIps', 'public_ips', 'PrivateIps', 'private_ips', 'IpAddresses', 'ip_addresses'])
-    append_node_list_values(macs, nodes, ['MacAddresses', 'mac_addresses', 'MacAddress', 'mac_address'])
-
-    for ip in all_ips:
-        if type(ip) != "string":
-            continue
-        addr = ip_address(ip)
-        print("Parsed IP address:", addr)
-        if addr.version == 4 and addr not in ip4s:
-            ip4s.append(addr)
-        elif addr.version == 6 and addr not in ip6s:
-            ip6s.append(addr)
-
-    mac_val = None
-    if len(macs) > 0:
-        mac_val = macs[0]
-
-    if len(ip4s) == 0 and len(ip6s) == 0 and mac_val == None:
-        print("No network interfaces found.")
-        return []
-
-    print("Returning network interface:", mac_val, ip4s, ip6s)
-    return [NetworkInterface(macAddress=mac_val, ipv4Addresses=ip4s, ipv6Addresses=ip6s)]
-
-def collect_attribute_names(node, names):
-    """Collect attribute names from a schema node for model classification."""
-    print("collect_attribute_names called with node:", node)
-    if type(node) != "dict":
+def append_unique_hostname(values, value):
+    if type(value) != 'string':
         return
+    candidate = value.strip()
+    if candidate == '' or candidate.startswith('arn:'):
+        return
+    if candidate not in values:
+        values.append(candidate)
 
-    for field_key in ['attributes', 'fields', 'properties', 'columns']:
-        field_value = node.get(field_key)
-        print("Checking field_key:", field_key, "field_value:", field_value)
-        if type(field_value) == "dict":
-            for key in field_value.keys():
-                append_unique(names, key)
-        elif type(field_value) == "list":
-            for entry in field_value:
-                if type(entry) == "string":
-                    append_unique(names, entry)
-                elif type(entry) == "dict":
-                    name = entry.get('name') or entry.get('field') or entry.get('key')
-                    append_unique(names, name)
+def is_scalar_value(value):
+    return type(value) in ['string', 'int', 'float', 'bool']
 
-def is_asset_model(model_name, node):
-    """Heuristically classify a Serving Layer schema model as an asset model."""
-    print("is_asset_model called with model_name:", model_name)
-    if type(model_name) != "string" or model_name == "":
-        return False
-
-    model_name_lower = model_name.lower()
-    excluded_terms = [
-        'alert', 'cve', 'vulnerability', 'finding', 'remediation', 'log', 'event',
-        'attackpath', 'blast', 'permission', 'policy', 'malware', 'identity', 'token',
-    ]
-    for term in excluded_terms:
-        if term in model_name_lower:
-            print("Model excluded by term:", term)
-            return False
-
-    category = node.get('category') or node.get('entity_category') or node.get('domain')
-    if category != None and 'asset' in str(category).lower():
-        print("Model included by category:", category)
-        return True
-
-    attribute_names = []
-    collect_attribute_names(node, attribute_names)
-    print("Attribute names found:", attribute_names)
-    for indicator in ['asset_unique_id', 'cloud_provider', 'cloud_account_id', 'name', 'type']:
-        if indicator in attribute_names:
-            print("Model included by indicator:", indicator)
+def has_non_scalar_entries(values):
+    for entry in values:
+        if not is_scalar_value(entry):
             return True
-
-    included_terms = [
-        'instance', 'asset', 'bucket', 'cluster', 'database', 'repository', 'loadbalancer',
-        'volume', 'disk', 'node', 'pod', 'vm', 'virtualmachine', 'container', 'image',
-        'service', 'subscription', 'project', 'function', 'lambda', 'host', 'server',
-    ]
-    for term in included_terms:
-        if term in model_name_lower:
-            print("Model included by term:", term)
-            return True
-
-    print("Model not classified as asset model:", model_name)
     return False
 
-def collect_asset_models(node, models, key_hint=None):
-    """Walk a schema tree and accumulate likely asset model names."""
-    print("collect_asset_models called with node:", node, "key_hint:", key_hint)
-    if type(node) == "dict":
-        model_name = node.get('name') or node.get('model') or node.get('model_name') or key_hint
-        if is_asset_model(model_name, node):
-            append_unique(models, model_name)
+def get_unmapped_complex_data_fields(item):
+    result = {}
+    if type(item) != 'dict':
+        return result
 
-        for key, value in node.items():
-            collect_asset_models(value, models, key)
-    elif type(node) == "list":
-        for value in node:
-            collect_asset_models(value, models, key_hint)
+    data = item.get('data')
+    if type(data) != 'dict':
+        return result
 
-def discover_asset_models(headers):
-    """Discover asset-capable Serving Layer models from the Orca schema endpoint."""
-    print("discover_asset_models called with headers:", headers)
-    response = http_get(BASE_URL + SCHEMA_ENDPOINT, headers=headers, timeout=300)
-    print("Schema endpoint response status:", response.status_code)
-    if response.status_code != 200:
-        print("Failed to get schema, status:", response.status_code)
+    for key, field in data.items():
+        if type(field) != 'dict':
+            continue
+        value = field.get('value')
+        if value == None:
+            continue
+        if type(value) == 'dict':
+            result[key] = value
+        elif type(value) == 'list' and has_non_scalar_entries(value):
+            result[key] = value
+
+    return result
+
+def print_unmapped_complex_fields_sample(item, page, seen_by_type, max_per_type, max_chars):
+    if type(item) != 'dict':
+        return
+
+    asset_type = item.get('type')
+    if type(asset_type) != 'string' or asset_type == '':
+        asset_type = 'unknown'
+
+    seen = seen_by_type.get(asset_type, 0)
+    if seen >= max_per_type:
+        return
+
+    complex_fields = get_unmapped_complex_data_fields(item)
+    if len(complex_fields) == 0:
+        return
+
+    seen_by_type[asset_type] = seen + 1
+    print(
+        'main: unmapped complex sample',
+        'page', page,
+        'type', asset_type,
+        'sample', seen_by_type[asset_type],
+        'asset_id', item.get('asset_unique_id') or item.get('id'),
+        'fields', list(complex_fields.keys()),
+    )
+    print(
+        'main: unmapped complex payload',
+        'page', page,
+        'type', asset_type,
+        'snippet', str(complex_fields)[:max_chars],
+    )
+
+def get_data_value(item, key):
+    if type(item) != 'dict':
+        return None
+    data = item.get('data')
+    if type(data) != 'dict':
+        return None
+    field = data.get(key)
+    if type(field) != 'dict':
+        return None
+    value = field.get('value')
+    if value == None or value == '':
+        return None
+    return value
+
+def get_tags_value(item, tag_key):
+    tags = get_data_value(item, 'Tags')
+    if type(tags) != 'dict':
+        return None
+    value = tags.get(tag_key)
+    if value == None or value == '':
+        return None
+    return value
+
+def get_cloud_account_value(item, key):
+    if type(item) != 'dict':
+        return None
+    data = item.get('data')
+    if type(data) != 'dict':
+        return None
+    cloud_account = data.get('CloudAccount')
+    if type(cloud_account) != 'dict':
+        return None
+    account_data = cloud_account.get('data')
+    if type(account_data) != 'dict':
+        return None
+    field = account_data.get(key)
+    if type(field) != 'dict':
+        return None
+    value = field.get('value')
+    if value == None or value == '':
+        return None
+    return value
+
+def cloud_account_obj(item):
+    if type(item) != 'dict':
+        return None
+    data = item.get('data')
+    if type(data) != 'dict':
+        return None
+    value = data.get('CloudAccount')
+    if type(value) != 'dict':
+        return None
+    return value
+
+def build_network_interfaces(item):
+    ips = []
+    for key in ['PublicIps', 'PrivateIps', 'IpAddresses']:
+        value = get_data_value(item, key)
+        if type(value) == 'list':
+            for entry in value:
+                append_unique(ips, entry)
+        elif type(value) == 'string':
+            append_unique(ips, value)
+
+    if len(ips) == 0:
         return []
 
-    schema_data = json_decode(response.body)
-    print("Decoded schema data:", schema_data)
-    if type(schema_data) != "dict":
+    nic = network_interface(ips=ips)
+    if nic == None:
         return []
-
-    schema_root = schema_data.get('data')
-    if type(schema_root) != "dict":
-        schema_root = schema_data
-
-    models = []
-    assets_section = schema_root.get('assets')
-    if assets_section != None:
-        collect_asset_models(assets_section, models)
-
-    if len(models) == 0 and schema_root.get('models') != None:
-        collect_asset_models(schema_root.get('models'), models)
-
-    if len(models) == 0:
-        collect_asset_models(schema_root, models)
-
-    print("Discovered asset models:", models)
-    return models
-
-def build_query_payload(models, start_at_index):
-    """Build a documented Serving Layer object_set query payload."""
-    print("build_query_payload called with models:", models, "start_at_index:", start_at_index)
-    payload = {
-        'query': {
-            'models': models,
-            'type': 'object_set',
-        },
-        'limit': PAGE_SIZE,
-        'start_at_index': start_at_index,
-        'max_tier': MAX_QUERY_TIER,
-        'additional_models': [],
-        'order_by': [],
-        'group_by': [],
-        'group_by_aggregations': [],
-        'count': False,
-        'use_cache': False,
-    }
-    print("build_query_payload returning:", payload)
-    return payload
-
-def extract_query_items(data):
-    """Extract a list of result objects from known Serving Layer response shapes."""
-    print("extract_query_items called with data:", data)
-    if type(data) != "dict":
-        return []
-
-    for key in ['data', 'objects', 'results', 'items']:
-        value = data.get(key)
-        print("Checking key:", key, "value:", value)
-        if type(value) == "list":
-            print("extract_query_items returning list for key:", key)
-            return value
-        if type(value) == "dict":
-            for nested_key in ['data', 'objects', 'results', 'items']:
-                nested_value = value.get(nested_key)
-                if type(nested_value) == "list":
-                    print("extract_query_items returning nested list for key:", nested_key)
-                    return nested_value
-    print("extract_query_items returning empty list")
-    return []
-
-def query_assets(headers, models):
-    """Query Orca Serving Layer for all pages of the requested asset models."""
-    print("query_assets called with models:", models)
-    assets = []
-    start_at_index = 0
-
-    for page in range(MAX_PAGES):
-        print("Querying page:", page, "start_at_index:", start_at_index)
-        payload = build_query_payload(models, start_at_index)
-        response = http_post(
-            BASE_URL + QUERY_ENDPOINT,
-            headers=headers,
-            body=bytes(json_encode(payload)),
-            timeout=300,
-        )
-        print("Query response status:", response.status_code)
-        if response.status_code != 200:
-            print("Query failed, status:", response.status_code)
-            break
-
-        data = json_decode(response.body)
-        print("Decoded query response:", data)
-        page_items = extract_query_items(data)
-        print("Extracted page_items:", page_items)
-        if len(page_items) == 0:
-            print("No more items, breaking.")
-            break
-
-        for item in page_items:
-            assets.append(item)
-
-        if len(page_items) < PAGE_SIZE:
-            print("Last page reached.")
-            break
-        start_at_index = start_at_index + len(page_items)
-
-    print("Total assets collected:", len(assets))
-    return assets
+    return [nic]
 
 def build_custom_attributes(item):
-    """Flatten useful record fields into runZero custom attributes."""
-    print("build_custom_attributes called with item:", item)
-    custom_attrs = {}
-    for node in get_candidate_nodes(item):
-        flat_data = flatten(node)
-        print("Flattened node:", flat_data)
-        if type(flat_data) != "dict":
-            continue
+    attrs = {}
 
-        for key, value in flat_data.items():
+    for key in ['id', 'name', 'type', 'asset_unique_id', 'group_unique_id', 'cluster_unique_id']:
+        value = item.get(key)
+        if value != None and value != '' and len(attrs) < 1024:
+            attrs[key] = str(value)
+
+    for key in [
+        'OrcaScore', 'RiskLevel', 'Exposure', 'Region',
+        'NewCategory', 'NewSubCategory', 'Type',
+        'State', 'Status', 'IsInternetFacing', 'IsCrownJewel',
+        'FirstSeen', 'LastSeen', 'CreationTime', 'UpdatedTime',
+        'ConsoleUrlLink', 'BlastRadius',
+        'ImageId', 'ImageName', 'ImageVersion',
+    ]:
+        value = get_data_value(item, key)
+        if value != None and len(attrs) < 1024:
+            attrs['orca_' + key] = str(value)
+
+    data = item.get('data')
+    if type(data) == 'dict':
+        for key, field in data.items():
+            if len(attrs) >= 1024:
+                break
+            if type(field) != 'dict':
+                continue
+            value = field.get('value')
             if value == None:
                 continue
-            if len(custom_attrs) >= 1024:
-                print("Custom attribute limit reached.")
-                return custom_attrs
-            custom_attrs[str(key)] = str(value)
 
-    if type(item) == "dict":
-        for key in ['model', 'asset_unique_id', 'cloud_provider', 'cloud_account_id', 'type']:
-            value = item.get(key)
-            if value != None and len(custom_attrs) < 1024:
-                custom_attrs[key] = str(value)
+            attr_key = 'orca_' + str(key)
+            if attrs.get(attr_key) != None:
+                continue
 
-    print("Returning custom_attrs:", custom_attrs)
-    return custom_attrs
+            if is_scalar_value(value):
+                if str(value) != '':
+                    attrs[attr_key] = str(value)
+            elif type(value) == 'list':
+                scalar_parts = []
+                for entry in value:
+                    if is_scalar_value(entry) and str(entry) != '':
+                        scalar_parts.append(str(entry))
+                if len(scalar_parts) > 0:
+                    attrs[attr_key] = ','.join(scalar_parts)[:1024]
+
+    cloud_account = cloud_account_obj(item)
+    if type(cloud_account) == 'dict':
+        for source_key, target_key in [
+            ('name', 'orca_cloud_account_name'),
+            ('id', 'orca_cloud_account_object_id'),
+            ('cluster_unique_id', 'orca_cloud_account_cluster_unique_id'),
+            ('last_seen', 'orca_cloud_account_last_seen'),
+        ]:
+            value = cloud_account.get(source_key)
+            if value != None and value != '' and len(attrs) < 1024:
+                attrs[target_key] = str(value)
+
+    for source_key, target_key in [
+        ('CloudProvider', 'orca_cloud_provider'),
+        ('CloudProviderId', 'orca_cloud_account_id'),
+    ]:
+        value = get_cloud_account_value(item, source_key)
+        if value != None and len(attrs) < 1024:
+            attrs[target_key] = str(value)
+
+    tags = get_data_value(item, 'Tags')
+    if type(tags) == 'dict':
+        for tag_key, tag_value in tags.items():
+            if tag_value != None and tag_value != '' and len(attrs) < 1024:
+                attrs['orca_tag_' + str(tag_key)] = str(tag_value)
+
+    return attrs
+
+def asset_scope(item):
+    for value in [
+        get_cloud_account_value(item, 'CloudProviderId'),
+        get_cloud_account_value(item, 'CloudProvider'),
+    ]:
+        if type(value) == 'string' and value.strip() != '':
+            return value.strip().lower()
+
+    cloud_account = cloud_account_obj(item)
+    if type(cloud_account) == 'dict':
+        for key in ['id', 'name', 'cluster_unique_id']:
+            value = cloud_account.get(key)
+            if type(value) == 'string' and value.strip() != '':
+                return value.strip().lower()
+
+    return 'global'
+
+def is_target_asset_type(item):
+    if type(item) != 'dict':
+        return False
+    for value in [item.get('type'), get_data_value(item, 'Type')]:
+        if type(value) != 'string':
+            continue
+        normalized = value.strip().lower().replace(' ', '')
+        for target in TARGET_ASSET_TYPES:
+            if normalized == target.lower().replace(' ', ''):
+                return True
+    return False
 
 def map_item_to_asset(item):
-    """Map a Serving Layer result object to a runZero ImportAsset."""
-    print("map_item_to_asset called with item:", item)
-    nodes = get_candidate_nodes(item)
-    asset_id = get_first_value(nodes, ['asset_unique_id', 'id', 'base_id', 'uuid'])
-    print("Asset ID:", asset_id)
-    if asset_id == None:
-        print("No asset_id found, skipping item.")
+    if type(item) != 'dict':
+        return None
+
+    source_id = item.get('asset_unique_id')
+    if source_id == None or source_id == '':
+        source_id = get_data_value(item, 'AssetUniqueId')
+    if source_id == None or source_id == '':
+        print('map_item_to_asset: skipping record with no asset_unique_id')
         return None
 
     hostnames = []
-    for key in ['Name', 'name', 'Hostname', 'hostname', 'asset_name', 'asset_display_name', 'public_dns_name', 'private_dns_name']:
-        value = get_first_value(nodes, [key])
-        append_unique(hostnames, value)
-    print("Hostnames:", hostnames)
+    for value in [
+        get_tags_value(item, 'HostName'),
+        get_tags_value(item, 'Name'),
+        get_data_value(item, 'Name'),
+        item.get('name'),
+    ]:
+        append_unique_hostname(hostnames, value)
 
-    asset = ImportAsset(
-        id=str(asset_id),
+    tags = []
+    append_unique(tags, 'source:orca')
+
+    asset_type = item.get('type')
+    if type(asset_type) == 'string' and asset_type != '':
+        append_unique(tags, 'orca_type:' + asset_type)
+
+    category = get_data_value(item, 'NewCategory')
+    if type(category) == 'string' and category != '':
+        append_unique(tags, 'orca_category:' + category)
+
+    subcategory = get_data_value(item, 'NewSubCategory')
+    if type(subcategory) == 'string' and subcategory != '':
+        append_unique(tags, 'orca_subcategory:' + subcategory)
+
+    cloud_provider = get_cloud_account_value(item, 'CloudProvider')
+    if type(cloud_provider) == 'string' and cloud_provider != '':
+        append_unique(tags, 'orca_cloud_provider:' + cloud_provider)
+
+    os_name = get_data_value(item, 'DistributionName')
+    if type(os_name) != 'string':
+        os_name = None
+
+    os_version = get_data_value(item, 'DistributionVersion')
+    if type(os_version) != 'string':
+        os_version = None
+
+    return ImportAsset(
+        id='orca:{}:{}'.format(asset_scope(item), str(source_id)),
         hostnames=hostnames,
-        os=get_first_value(nodes, ['DistributionName', 'os_distribution', 'asset_distribution_name', 'os', 'operating_system']),
-        osVersion=get_first_value(nodes, ['DistributionVersion', 'os_version', 'asset_distribution_version', 'operating_system_version']),
+        tags=tags,
+        os=os_name,
+        osVersion=os_version,
         networkInterfaces=build_network_interfaces(item),
         customAttributes=build_custom_attributes(item),
     )
-    print("Returning ImportAsset:", asset)
-    return asset
 
+def print_sample_item_mapping(item, page):
+    if type(item) != 'dict':
+        return
 
-def main(**kwargs):
-    """
-    Import Orca assets into runZero using Serving Layer schema and queries.
-    
-    Parameters:
-        access_secret (str): Orca API token (required)
-        asset_models (list, optional): List of asset model names to query. If not provided, defaults to recommended list. If empty, auto-discovers models.
-    """
-    print("main called with kwargs:", kwargs)
-    api_token = kwargs.get('access_secret')
-    if not api_token:
-        print("No API token provided.")
-        return []
+    print('main: sample item page', page, 'top-level keys:', list(item.keys()))
 
-    # Default asset models per customer insight
-    default_asset_models = [
-        'AwsEc2Instance',
-        'AwsRdsInstance',
-        'AwsEksCluster',
-        'AwsS3Bucket',
-        'AwsLambdaFunction',
-        'AwsWorkspacesWorkspace',
-        'AwsApiGateway',
-        'AwsAlbLoadBalancer',
-        'AwsNlbLoadBalancer',
-        'AwsElbLoadBalancer',
-    ]
+    data = item.get('data')
+    if type(data) != 'dict':
+        print('main: sample item page', page, 'has no dict data field')
+        return
 
-    # Always set headers first
+    print('main: sample item page', page, 'data keys:', list(data.keys()))
+    for key in [
+        'Name', 'AssetUniqueId', 'PublicIps', 'PrivateIps',
+        'DistributionName', 'DistributionVersion', 'CloudAccount', 'Tags',
+    ]:
+        if data.get(key) != None:
+            print('main: sample item page', page, 'data[' + key + ']:', data.get(key))
+
+def main(*args, **kwargs):
+    require(kwargs, 'api_token', 'base_url')
+
+    api_token = get_string(kwargs, 'api_token')
+    base_url = get_string(kwargs, 'base_url').rstrip('/')
+    page_size = get_int(kwargs, 'page_size', default=25)
+    page_limit = get_int(kwargs, 'max_pages', default=0)
+    max_assets = get_int(kwargs, 'max_assets', default=0)
+    max_query_tier = get_int(kwargs, 'max_query_tier', default=2)
+    enable_full_graph_fetch = get_bool(kwargs, 'enable_full_graph_fetch', default=True)
+    debug_raw_api_output = get_bool(kwargs, 'debug_raw_api_output', default=False)
+    debug_raw_api_pages = get_int(kwargs, 'debug_raw_api_pages', default=1)
+    debug_raw_api_max_chars = get_int(kwargs, 'debug_raw_api_max_chars', default=4000)
+    debug_unmapped_complex_fields = get_bool(kwargs, 'debug_unmapped_complex_fields', default=False)
+    debug_unmapped_complex_pages = get_int(kwargs, 'debug_unmapped_complex_pages', default=1)
+    debug_unmapped_complex_per_type = get_int(kwargs, 'debug_unmapped_complex_per_type', default=2)
+    debug_unmapped_complex_max_chars = get_int(kwargs, 'debug_unmapped_complex_max_chars', default=2000)
+
     headers = {
-        'Authorization': 'Token ' + api_token,
-        'Accept': 'application/json',
+        'Authorization': 'TOKEN ' + api_token,
+        'Accept': 'application/json, text/plain, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
         'Content-Type': 'application/json',
     }
-    print("Headers:", headers)
+    http_options = get_http_options(kwargs, 'http_', 'tls_', headers)
 
-    # Allow asset_models to be passed as a parameter
-    asset_models = kwargs.get('asset_models')
-    print("asset_models param:", asset_models)
-    if asset_models == None:
-        models = default_asset_models
-        print("Using default asset models:", models)
-    elif type(asset_models) == "list" and len(asset_models) > 0:
-        models = asset_models
-        print("Using provided asset models:", models)
-    else:
-        # If asset_models is an empty list, fall back to discovery
-        models = discover_asset_models(headers)
-        print("Discovered asset models:", models)
-        if len(models) == 0:
-            print("No asset models found.")
-            return []
+    payload_base = {
+        'query': {
+            'models': DEFAULT_MODELS,
+            'type': 'object_set',
+            'with': {
+                'operator': 'and',
+                'type': 'operation',
+                'values': [
+                    {
+                        'key': 'Type',
+                        'values': TARGET_ASSET_TYPES,
+                        'type': 'str',
+                        'operator': 'in',
+                    },
+                ],
+            },
+        },
+        'limit': page_size,
+        'max_tier': max_query_tier,
+        'get_results_and_count': False,
+        'full_graph_fetch': {'enabled': enable_full_graph_fetch},
+        'select': DEFAULT_SELECT_FIELDS,
+        'order_by[]': DEFAULT_ORDER_BY,
+        'debug_enable_bu_tags': True,
+    }
 
-    raw_assets = query_assets(headers, models)
-    print("Raw assets:", raw_assets)
-    assets = []
-    seen_ids = []
+    seen_ids = {}
+    seen_complex_by_type = {}
+    start_at_index = 0
+    total_reported = 0
 
-    for item in raw_assets:
-        asset = map_item_to_asset(item)
-        if asset == None or asset.id in seen_ids:
-            print("Skipping asset (None or duplicate):", asset)
-            continue
-        seen_ids.append(asset.id)
-        assets.append(asset)
-        print("Added asset:", asset)
+    pages = pager(label='Orca inventory', limit=page_limit)
+    while pages.next():
+        page = pages.page - 1
+        payload = dict(payload_base)
+        payload['start_at_index'] = start_at_index
 
-    print("Returning assets:", assets)
-    return assets
+        response = http_post(
+            base_url + QUERY_ENDPOINT,
+            body=bytes(json_encode(payload)),
+            **http_options
+        )
+        if not response:
+            print('main: query failed with no response at page', page)
+            break
+        if response.status_code != 200:
+            print('main: query failed status', response.status_code, 'body', str(response.body)[:500])
+            break
+
+        if debug_raw_api_output and page < debug_raw_api_pages:
+            print('main: raw api response page', page, 'snippet:', str(response.body)[:debug_raw_api_max_chars])
+
+        payload_data = json_decode(response.body)
+        page_items = payload_data.get('data') if type(payload_data) == 'dict' else []
+        if type(page_items) != 'list':
+            print('main: unexpected response shape', type(payload_data))
+            break
+        if len(page_items) == 0:
+            break
+
+        if debug_raw_api_output and page < debug_raw_api_pages:
+            print_sample_item_mapping(page_items[0], page)
+
+        for item in page_items:
+            if not is_target_asset_type(item):
+                continue
+            if debug_unmapped_complex_fields and page < debug_unmapped_complex_pages:
+                print_unmapped_complex_fields_sample(
+                    item,
+                    page,
+                    seen_complex_by_type,
+                    debug_unmapped_complex_per_type,
+                    debug_unmapped_complex_max_chars,
+                )
+
+            asset = map_item_to_asset(item)
+            if asset == None or seen_ids.get(asset.id) == True:
+                continue
+
+            seen_ids[asset.id] = True
+            total_reported += report_asset(asset)
+
+            if max_assets > 0 and total_reported >= max_assets:
+                print('main: max asset limit reached, stopping at', total_reported)
+                return None
+
+        if len(page_items) < page_size:
+            break
+        start_at_index = start_at_index + len(page_items)
+
+    print('main: finished, reported', total_reported, 'total assets')
+    return None
